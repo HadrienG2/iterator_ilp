@@ -18,12 +18,9 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     // Benchmark floating-point sum as a demonstration of the benefits of ILP on
     // accumulation of non-associative quantities
-    //
-    // Notice the use of copied(), which is sadly needed at the time of writing
-    // due to issue #52.
 
     sum_f32_benchmark(c, min_l1d_floats_pow2, "Iterator::sum::<f32>", |floats| {
-        floats.iter().copied().sum::<f32>()
+        floats.iter().sum::<f32>()
     });
     sum_f32_benchmark(c, min_l1d_floats_pow2, "Naive loop", |floats| {
         let mut acc = 0.0;
@@ -37,43 +34,43 @@ fn criterion_benchmark(c: &mut Criterion) {
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<1, f32>",
-        |floats| floats.iter().copied().sum_ilp::<1, f32>(),
+        |floats| floats.iter().sum_ilp::<1, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<2, f32>",
-        |floats| floats.iter().copied().sum_ilp::<2, f32>(),
+        |floats| floats.iter().sum_ilp::<2, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<4, f32>",
-        |floats| floats.iter().copied().sum_ilp::<4, f32>(),
+        |floats| floats.iter().sum_ilp::<4, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<8, f32>",
-        |floats| floats.iter().copied().sum_ilp::<8, f32>(),
+        |floats| floats.iter().sum_ilp::<8, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<16, f32>",
-        |floats| floats.iter().copied().sum_ilp::<16, f32>(),
+        |floats| floats.iter().sum_ilp::<16, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<32, f32>",
-        |floats| floats.iter().copied().sum_ilp::<32, f32>(),
+        |floats| floats.iter().sum_ilp::<32, f32>(),
     );
     sum_f32_benchmark(
         c,
         min_l1d_floats_pow2,
         "IteratorILP::sum_ilp::<64, f32>",
-        |floats| floats.iter().copied().sum_ilp::<64, f32>(),
+        |floats| floats.iter().sum_ilp::<64, f32>(),
     );
 
     // Benchmark integer search with a nontrivial criterion on an iterator with

@@ -448,7 +448,7 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
         for _ in 0..stream_len {
             // Buffer up STREAMS input items before proceeding
             //
-            // This will lead to bad codegen on iterators of references and
+            // This can lead to bad codegen on iterators of references and
             // tuples, but is sadly needed again as of rustc v1.100.
             let items: [Self::Item; STREAMS] = core::array::from_fn(|_| {
                 // SAFETY: The TrustedLowerBound contract lets us assume than
