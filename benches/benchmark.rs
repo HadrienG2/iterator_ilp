@@ -1,12 +1,10 @@
 use criterion::{BenchmarkId, Criterion, Throughput};
 use hwlocality::Topology;
 use iterator_ilp::{IteratorILP, TrustedLowerBound};
-use multiversion::multiversion;
 use rand::random;
 use std::{iter::Copied, slice};
 
 /// A few benchmarks demonstrating the usefulness of this crate
-#[multiversion(targets = "simd")]
 fn criterion_benchmark(c: &mut Criterion) {
     // Probe cache capacity in unit of floats (or 32-bit numbers in general)
 

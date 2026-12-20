@@ -1,0 +1,3 @@
+[build]
+# Needed to demonstrate AVX(-512) codegen on compatible CPUs
+rustflags = ['-C', 'target-cpu=native']
