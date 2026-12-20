@@ -36,6 +36,9 @@ proptest = { version = "1.10", default-features = false, features = ["handle-pan
 rand = "0.10"
 static_assertions = "1.1.0"
 
+[lib]
+bench = false
+
 [[bench]]
 name = "benchmark"
 harness = false
