@@ -20,6 +20,7 @@ repository = "https://github.com/HadrienG2/iterator_ilp"
 license = "MPL-2.0"
 keywords = ["iterator", "ilp", "instruction-parallel", "simd", "unroll"]
 categories = ["algorithms", "concurrency", "mathematics", "no-std::no-alloc", "rust-patterns"]
+exclude = [".cargo"]  # These rustflags are for benchmarking not production
 
 [features]
 default = ["std"]
@@ -31,10 +32,12 @@ num-traits = "0.2"
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false }
 hwlocality = "1.0.0-alpha.11"
-multiversion = "0.8"
 proptest = { version = "1.10", default-features = false, features = ["handle-panics", "std"] }
 rand = "0.10"
 static_assertions = "1.1.0"
+
+[lib]
+bench = false
 
 [[bench]]
 name = "benchmark"

@@ -441,26 +441,35 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
 
         // Set up accumulators
-        let mut accumulators: [Option<Acc>; STREAMS] = core::array::from_fn(|_| Some(neutral()));
-        let mut accumulate_opt = |accumulator: &mut Option<Acc>, item| {
-            if let Some(prev_acc) = accumulator.take() {
-                *accumulator = Some(accumulate(prev_acc, item));
-            }
-        };
+        let mut accumulators: [Acc; STREAMS] = core::array::from_fn(|_| neutral());
 
         // Accumulate the regular part of the stream
         let stream_len = self.size_hint().0 / STREAMS;
         for _ in 0..stream_len {
-            for acc in &mut accumulators {
+            // Buffer up STREAMS input items before proceeding
+            //
+            // This can lead to bad codegen on iterators of references and
+            // tuples, but is sadly needed again as of rustc v1.100.
+            let items: [Self::Item; STREAMS] = core::array::from_fn(|_| {
                 // SAFETY: The TrustedLowerBound contract lets us assume than
                 //         the lower bound returned by size_hint is correct, and
                 //         the above loop will not iterate for more than this
-                //         amount of iteration, so this is trusted to be safe.
-                accumulate_opt(acc, unsafe { self.next().unwrap_unchecked() });
-            }
+                //         amount of iterations, so this is trusted to be safe.
+                unsafe { self.next().unwrap_unchecked() }
+            });
+
+            // Accumulate each item into its designated accumulator
+            let mut accumulator_iter = accumulators.into_iter();
+            let mut items_iter = items.into_iter();
+            accumulators = core::array::from_fn(|_| {
+                let previous_accumulator = accumulator_iter.next().unwrap();
+                let item = items_iter.next().unwrap();
+                accumulate(previous_accumulator, item)
+            });
         }
 
         // Merge the accumulators
+        let mut accumulators = accumulators.map(|acc| Some(acc));
         let mut stride = if STREAMS.is_power_of_two() {
             STREAMS
         } else {
@@ -469,10 +478,9 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
         while stride > 1 {
             stride /= 2;
             for i in 0..stride.min(STREAMS - stride) {
-                accumulators[i] = Some(merge(
-                    accumulators[i].take().unwrap(),
-                    accumulators[i + stride].take().unwrap(),
-                ));
+                let left = accumulators[i].take().unwrap();
+                let right = accumulators[i + stride].take().unwrap();
+                accumulators[i] = Some(merge(left, right));
             }
         }
         let ilp_result = accumulators[0].take().unwrap();
