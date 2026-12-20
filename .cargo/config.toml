@@ -1,3 +1,6 @@
 [build]
 # Needed to demonstrate AVX(-512) codegen on compatible CPUs
+#
+# Only used for benchmarking, this cargo config does not land in production
+# packages on crates.io.
 rustflags = ['-C', 'target-cpu=native']

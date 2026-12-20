@@ -1,5 +1,4 @@
 [package]
-exclude = [".cargo"]
 name = "iterator_ilp"
 #
 # Release checklist:
@@ -21,6 +20,7 @@ repository = "https://github.com/HadrienG2/iterator_ilp"
 license = "MPL-2.0"
 keywords = ["iterator", "ilp", "instruction-parallel", "simd", "unroll"]
 categories = ["algorithms", "concurrency", "mathematics", "no-std::no-alloc", "rust-patterns"]
+exclude = [".cargo"]  # These rustflags are for benchmarking not production
 
 [features]
 default = ["std"]
