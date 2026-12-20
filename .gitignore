@@ -1,1 +1,3 @@
 /target
+perf.data*
+profile.json.gz
