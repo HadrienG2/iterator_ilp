@@ -68,10 +68,11 @@ pub unsafe trait Buffer<const STREAMS: usize>: Copy {
     const STREAMS: usize = STREAMS;
 
     /// Like Default, but implemented for arrays of arbitrary length
-    #[inline]
-    fn default() -> Self {
-        Self::from_repeated_element(Element::default())
-    }
+    ///
+    /// Must not be implemented using from_elements_unchecked() because it is a
+    /// building block of the default implementation of
+    /// from_elements_unchecked().
+    fn default() -> Self;
 
     /// Build a buffer from STREAMS copies of a certain item that is convertible
     /// to its storage element type
@@ -213,6 +214,11 @@ macro_rules! impl_buffer_for_primitives {
                 Self: 'a;
 
             #[inline]
+            fn default() -> Self {
+                [Default::default(); STREAMS]
+            }
+
+            #[inline]
             unsafe fn from_elements_unchecked(mut iter: impl Iterator<Item = $primitive>) -> Self {
                 // SAFETY: core::array::from_fn will pull STREAMS elements, and
                 //         per function precondition iter is guaranteed to yield
@@ -257,7 +263,7 @@ impl<E: Element, const N: usize> Element for [E; N] {
 
 impl<I: Item, E: Element + FromItem<I>, const N: usize> FromItem<[I; N]> for [E; N] {
     fn from_item(item: [I; N]) -> [E; N] {
-        item.map(FromItem::from_item)
+        item.map(<E as FromItem<I>>::from_item)
     }
 }
 
@@ -285,6 +291,11 @@ unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>, const N: usize> Buffer<STR
         = [B::ElementMut<'a>; N]
     where
         Self: 'a;
+
+    #[inline]
+    fn default() -> Self {
+        [Buffer::default(); N]
+    }
 
     #[inline]
     fn elements_trusted(self) -> impl Iterator<Item = Self::Element> {
@@ -323,7 +334,7 @@ macro_rules! impl_buffer_for_tuples {
         impl<$($t: Item, $u: FromItem<$t>),*> FromItem<($($t,)*)> for ($($u,)*) {
             #[allow(non_snake_case)]
             fn from_item(($($t,)*): ($($t,)*)) -> ($($u,)*) {
-                ($(FromItem::from_item($t),)*)
+                ($(<$u as FromItem<$t>>::from_item($t),)*)
             }
         }
 
@@ -354,6 +365,11 @@ macro_rules! impl_buffer_for_tuples {
             type Element = ($($u::Element,)*);
 
             type ElementMut<'a> = ($($u::ElementMut<'a>,)*) where Self: 'a;
+
+            #[inline]
+            fn default() -> Self {
+                ($(<$u as Buffer<STREAMS>>::default(),)*)
+            }
 
             #[allow(non_snake_case)]
             #[inline]
@@ -436,8 +452,9 @@ pub struct OptionBuffer<const STREAMS: usize, B: Buffer<STREAMS>> {
 }
 
 // SAFETY: Both trusted methods start from a zip of iterators over arrays and
-//         buffers of length STREAMS, are trusted to have length STREAMS, and
-//         only apply homogeneous zips and maps which don't change the length.
+//         buffers of length STREAMS, which are both trusted to have length
+//         STREAMS, and only apply homogeneous zips and maps which don't change
+//         this length.
 unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>> Buffer<STREAMS> for OptionBuffer<STREAMS, B> {
     type Element = Option<B::Element>;
 
@@ -445,6 +462,14 @@ unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>> Buffer<STREAMS> for Option
         = OptionMut<'a, B::ElementMut<'a>>
     where
         Self: 'a;
+
+    #[inline]
+    fn default() -> Self {
+        OptionBuffer {
+            presence: [false; STREAMS],
+            values: Buffer::<STREAMS>::default(),
+        }
+    }
 
     #[inline]
     fn elements_trusted(self) -> impl Iterator<Item = Self::Element> {
@@ -473,7 +498,7 @@ impl<I: Item> Item for Option<I> {
 // ---
 
 // TODO: Add more tests after modularizing
-type X = <((&'static f32, f32), [Option<&'static f32>; 3]) as Item>::Buffer<4>;
+type X = <((&'static &'static f32, f32), [Option<&'static f32>; 3]) as Item>::Buffer<4>;
 const fn test(_: X) {}
 const _: () = const {
     test((

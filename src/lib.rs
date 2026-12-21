@@ -90,7 +90,7 @@
 //! So to reuse the above example...
 //!
 //! ```
-//! # let floats = [0.0; 8192];
+//! # let floats = [0.0f32; 8192];
 //! use iterator_ilp::IteratorILP;
 //! let sum = floats.iter().sum_ilp::<16, f32>();
 //! ```
