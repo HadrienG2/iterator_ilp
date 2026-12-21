@@ -13,14 +13,6 @@ pub trait FromItem<I: Item>: Element {
     fn from_item(item: I) -> Self;
 }
 //
-// FIXME: At the time of writing, cannot write this identity using a blanket
-//        impl as the compiler believes that it conflicts with the one below.
-/* impl<E: Element> FromItem<E> for E {
-    fn from_item(item: E) -> Self {
-        item
-    }
-}*/
-//
 // References are buffered as owned values, otherwise failure from the compiler
 // to dereference them will result in poor "gather" SIMD codegen.
 impl<I: Item, E: Element + FromItem<I>> FromItem<&I> for E {
@@ -162,10 +154,10 @@ impl<I: Item> Item for &I {
 /// Owned version of a particular item type
 pub type Owned<I> = <I as Item>::Owned;
 
-/// Accumulatos must be owned values
-pub trait Accumulator: Item<Owned = Self> {}
+/// Iterator items that are owned values and can thus be buffered directly
+pub trait OwnedItem: Item<Owned = Self> {}
 //
-impl<I: Item<Owned = I>> Accumulator for I {}
+impl<I: Item<Owned = I>> OwnedItem for I {}
 
 /// Buffer for a particular item type and number of ILP streams
 pub type BufferOf<I, const STREAMS: usize> = <I as Item>::Buffer<STREAMS>;

@@ -142,7 +142,7 @@
 
 mod buffer;
 
-use crate::buffer::{Accumulator, Buffer, BufferOf, ElementMut, Item, Owned};
+use crate::buffer::{Buffer, BufferOf, ElementMut, Item, Owned, OwnedItem};
 #[cfg(doc)]
 use core::iter::{Product, Sum};
 use core::{
@@ -280,7 +280,7 @@ where
     /// - If `STREAMS` is set to 0. Need at least one instruction stream to
     ///   make progress.
     #[inline]
-    fn fold_ilp<const STREAMS: usize, Acc: Accumulator>(
+    fn fold_ilp<const STREAMS: usize, Acc: OwnedItem>(
         mut self,
         neutral: Acc,
         mut accumulate: impl FnMut(Acc, Owned<Self::Item>) -> Acc,
@@ -296,16 +296,20 @@ where
         for _ in 0..stream_len {
             // Buffer up STREAMS input items before proceeding
             let inputs =
-                // SAFETY: - The TrustedLowerBound contract lets us assume that
-                //           the lower bound returned by size_hint is correct.
-                //         - The above loop will not perform more iterations
-                //           than the ratio of the lower bound by STREAMS,
+                // SAFETY: - The TrustedLowerBound unsafe trait's contract lets
+                //           us assume that the lower bound returned by
+                //           size_hint is correct.
+                //         - The enclosing loop performs a number of iterations
+                //           equal to the ratio of this lower bound by STREAMS,
                 //           rounded down.
-                //         - from_items_unchecked is trusted to consume exactly
-                //           STREAMS items for a buffer of STREAMS elements.
-                //         - Overall, we thus consume no more than streams_len *
-                //           STREAMS elements, which is lesser than or equal to
-                //           the lower bound as it is the lower bound rounded
+                //         - The safety contract of the Buffer trait lets us
+                //           assume that the from_items_unchecked() method of a
+                //           buffer of STREAMS elements consumes STREAMS items
+                //           from the iterator that is passed to it.
+                //         - Across all loop iterations, we thus consume
+                //           streams_len * STREAMS items, which must be smaller
+                //           than or equal to the lower bound of the iterator's
+                //           item count because it is said lower bound rounded
                 //           down to the previous multiple of STREAMS.
                 unsafe { BufferOf::<Self::Item, STREAMS>::from_items_unchecked(&mut self) };
 
@@ -360,7 +364,7 @@ where
         reduce: impl FnMut(Self::Item, Self::Item) -> Self::Item,
     ) -> Option<Self::Item>
     where
-        Self::Item: Accumulator,
+        Self::Item: OwnedItem,
     {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
         let reduce = RefCell::new(reduce);
@@ -396,7 +400,7 @@ where
     #[inline]
     fn sum_ilp<
         const STREAMS: usize,
-        S: Accumulator + Add<Owned<Self::Item>, Output = S> + Add<S> + Zero,
+        S: Add<Owned<Self::Item>, Output = S> + Add<S> + OwnedItem + Zero,
     >(
         self,
     ) -> S {
@@ -417,7 +421,7 @@ where
     #[inline]
     fn product_ilp<
         const STREAMS: usize,
-        P: Accumulator + Mul<Owned<Self::Item>, Output = P> + Mul<P> + One,
+        P: Mul<Owned<Self::Item>, Output = P> + Mul<P> + One + OwnedItem,
     >(
         self,
     ) -> P {
