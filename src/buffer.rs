@@ -26,6 +26,9 @@ unsafe trait Buffer<T: Copy, const STREAMS: usize>: Copy {
     where
         Self: 'a;
 
+    /// Like Default, but actually implemented for arrays of arbitrary length
+    fn default() -> Self;
+
     /// Build a buffer from an iterator of input values
     ///
     /// # Safety
@@ -64,6 +67,11 @@ macro_rules! impl_buffer_for_primitives {
                 Self: 'a;
 
             #[inline]
+            fn default() -> Self {
+                [Default::default(); STREAMS]
+            }
+
+            #[inline]
             unsafe fn from_iter_unchecked(mut iter: impl Iterator<Item = $primitive>) -> Self {
                 // SAFETY: Per function precondition
                 core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() })
@@ -98,6 +106,11 @@ unsafe impl<'t, T: Copy, const STREAMS: usize, B: Buffer<T, STREAMS>> Buffer<&'t
         = B::ItemMut<'a>
     where
         Self: 'a;
+
+    #[inline]
+    fn default() -> Self {
+        B::default()
+    }
 
     #[inline]
     unsafe fn from_iter_unchecked(iter: impl Iterator<Item = &'t T>) -> Self {
@@ -140,6 +153,11 @@ unsafe impl<T: Copy, const STREAMS: usize, B: Buffer<T, STREAMS>, const N: usize
         = [B::ItemMut<'a>; N]
     where
         Self: 'a;
+
+    #[inline]
+    fn default() -> Self {
+        [B::default(); N]
+    }
 
     #[inline]
     unsafe fn from_iter_unchecked(mut iter: impl Iterator<Item = [T; N]>) -> Self {
@@ -194,6 +212,11 @@ macro_rules! impl_buffer_for_tuples {
             type Item = ($($b::Item,)*);
 
             type ItemMut<'a> = ($($b::ItemMut<'a>,)*) where Self: 'a;
+
+            #[inline]
+            fn default() -> Self {
+                ($($b::default(),)*)
+            }
 
             #[inline]
             unsafe fn from_iter_unchecked(mut iter: impl Iterator<Item = ($($t,)*)>) -> Self {
