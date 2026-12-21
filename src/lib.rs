@@ -142,6 +142,7 @@
 
 mod buffer;
 
+use crate::buffer::{Accumulator, Buffer, BufferOf, ElementMut, Item, Owned};
 #[cfg(doc)]
 use core::iter::{Product, Sum};
 use core::{
@@ -212,27 +213,14 @@ use num_traits::{One, Zero};
 ///   provides a correct lower bound.
 ///
 /// That's it for the general strategy, now to get into the detail of particular
-/// algorithms, we must divide [`Iterator`] reductions into three categories:
+/// algorithms, we must divide [`Iterator`] reductions into two categories:
 ///
-/// - [Searches](#Searching) like [`Iterator::find()`] iterate until an item
-///   matching a user-provided predicate is found, then abort iteration.
 /// - [Accumulations](#Accumulating) like [`Iterator::fold()`] set up an
 ///   accumulator and go through the entire input iterator, combining the
 ///   accumulator with each item and returning the final accumulator at the end.
 /// - [`Iterator::sum()`] and [`Iterator::product()`] are technically
 ///   accumulations, but their API is so different from that of other
 ///   accumulations that they [are discussed separately](#sum-and-product).
-///
-/// # Searching
-///
-/// As mentioned earlier, data must be read in groups of `STREAMS` for optimal
-/// instruction level parallelism. As a result, the short-circuiting feature of
-/// Rust's standard search algorithms becomes somewhat meaningless and
-/// deceitful, so it was dropped and the iterator is consumed instead.
-///
-/// Users of iterators with side effects (e.g. [`inspect()`]) must bear in mind
-/// that when using the ILP version of search routines, elements may be read
-/// beyond the point where the search will terminate.
 ///
 /// # Accumulating
 ///
@@ -251,12 +239,6 @@ use num_traits::{One, Zero};
 /// reduction callable will observe a different sequence of inputs, so it should
 /// not rely on ordering of inputs for correctness.
 ///
-/// Although many numerical types implement `Add<&T>` in addition to `Add<T>`
-/// for user convenience, due to compiler limitations, better performance will
-/// often be achieved when iterating over numerical types by value, rather than
-/// by reference. If you have an iterator of references, you can usually achieve
-/// this by calling [`Iterator::copied()`].
-///
 /// # Sum and product
 ///
 /// The definition of the [`Sum`] and [`Product`] traits is very high-level and
@@ -268,160 +250,24 @@ use num_traits::{One, Zero};
 ///
 /// [`fold()`]: Iterator::fold()
 /// [`fold_ilp()`]: IteratorILP::fold_ilp()
-/// [`inspect()`]: Iterator::inspect()
 /// [`product()`]: Iterator::product()
 /// [`product_ilp()`]: IteratorILP::product_ilp()
 /// [`reduce_ilp()`]: IteratorILP::reduce_ilp()
 /// [`sum()`]: Iterator::sum()
 /// [`sum_ilp()`]: IteratorILP::sum_ilp()
 /// [`TrustedLen`]: core::iter::TrustedLen
-pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
-    // === Searching ===
-
-    /// Like [`Iterator::any()`], but with multiple ILP streams and consumes the
-    /// iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn any_ilp<const STREAMS: usize>(self, mut predicate: impl FnMut(Self::Item) -> bool) -> bool {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.find_map_ilp::<STREAMS, _>(|item| predicate(item).then_some(true))
-            .unwrap_or(false)
-    }
-
-    /// Like [`Iterator::all()`], but with multiple ILP streams and consumes the iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn all_ilp<const STREAMS: usize>(self, mut predicate: impl FnMut(Self::Item) -> bool) -> bool {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.find_map_ilp::<STREAMS, _>(|item| (!predicate(item)).then_some(false))
-            .unwrap_or(true)
-    }
-
-    /// Like [`Iterator::find()`], but with multiple ILP streams and consumes the iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn find_ilp<const STREAMS: usize>(
-        self,
-        mut predicate: impl FnMut(&Self::Item) -> bool,
-    ) -> Option<Self::Item> {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-
-        // Map the iterator in such a way that it returns Some(item) if the item
-        // matches the predicate
-        let mut iter = self.map(|item| predicate(&item).then_some(item));
-
-        // Process the regular part of the stream
-        let stream_len = iter.size_hint().0 / STREAMS;
-        for _ in 0..stream_len {
-            // Fetch one Option<Item> per stream
-            let item_opts: [Option<Self::Item>; STREAMS] =
-                // SAFETY: The TrustedLowerBound contract lets us assume than
-                //         the lower bound returned by size_hint is correct, and
-                //         the above loop will not iterate for more than this
-                //         amount of iteration, so this is trusted to be safe.
-                core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() });
-
-            // Check if the item of interest was found
-            if let Some(item) = item_opts.into_iter().flatten().next() {
-                return Some(item);
-            }
-        }
-
-        // Process irregular elements at the end
-        iter.flatten().next()
-    }
-
-    /// Like [`Iterator::find_map()`], but with multiple ILP streams and consumes the iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn find_map_ilp<const STREAMS: usize, Res>(
-        self,
-        f: impl FnMut(Self::Item) -> Option<Res>,
-    ) -> Option<Res> {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.map(f)
-            .find_ilp::<STREAMS>(|res| res.is_some())
-            .flatten()
-    }
-
-    /// Like [`Iterator::position()`], but with multiple ILP streams and consumes the iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn position_ilp<const STREAMS: usize>(
-        self,
-        mut predicate: impl FnMut(Self::Item) -> bool,
-    ) -> Option<usize> {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.enumerate()
-            .find_map_ilp::<STREAMS, _>(|(idx, elem)| predicate(elem).then_some(idx))
-    }
-
-    /// Like [`Iterator::rposition()`], but with multiple ILP streams and consumes the iterator
-    ///
-    /// See also the [general IteratorILP documentation](IteratorILP) and [its
-    /// section on search routines](#Searching) in particular.
-    ///
-    /// # Panics
-    ///
-    /// - If `STREAMS` is set to 0. Need at least one instruction stream to
-    ///   make progress.
-    #[inline]
-    fn rposition_ilp<const STREAMS: usize>(
-        self,
-        mut predicate: impl FnMut(Self::Item) -> bool,
-    ) -> Option<usize>
-    where
-        Self: DoubleEndedIterator + ExactSizeIterator,
-    {
-        assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.enumerate()
-            .rev()
-            .find_map_ilp::<STREAMS, _>(|(idx, elem)| predicate(elem).then_some(idx))
-    }
-
+pub trait IteratorILP: Iterator + Sized + TrustedLowerBound
+where
+    Self::Item: Item,
+{
     // === Accumulating ===
 
     /// Like [`Iterator::fold()`], but with multiple ILP streams and thus
     /// multiple accumulators
     ///
-    /// `neutral` should produce the neutral element of the computation being
-    /// performed. All accumulators will be initialized using this function,
-    /// and eventually merged using `merge`.
+    /// `neutral` should be the neutral element of the computation being
+    /// performed. All accumulators will be initialized to this value, and
+    /// eventually merged using `merge`.
     ///
     /// Implementations of `accumulate` and `merge` should not be sensitive to
     /// the traversal order of items and accumulators, respectively.
@@ -434,44 +280,45 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
     /// - If `STREAMS` is set to 0. Need at least one instruction stream to
     ///   make progress.
     #[inline]
-    fn fold_ilp<const STREAMS: usize, Acc>(
+    fn fold_ilp<const STREAMS: usize, Acc: Accumulator>(
         mut self,
-        mut neutral: impl FnMut() -> Acc,
-        mut accumulate: impl FnMut(Acc, Self::Item) -> Acc,
+        neutral: Acc,
+        mut accumulate: impl FnMut(Acc, Owned<Self::Item>) -> Acc,
         mut merge: impl FnMut(Acc, Acc) -> Acc,
     ) -> Acc {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
 
         // Set up accumulators
-        let mut accumulators: [Acc; STREAMS] = core::array::from_fn(|_| neutral());
+        let mut accumulators = BufferOf::<Acc, STREAMS>::from_repeated_element(neutral);
 
-        // Accumulate the regular part of the stream
+        // Accumulate the regular part of the iterator
         let stream_len = self.size_hint().0 / STREAMS;
         for _ in 0..stream_len {
             // Buffer up STREAMS input items before proceeding
-            //
-            // This can lead to bad codegen on iterators of references and
-            // tuples, but is sadly needed again as of rustc v1.100.
-            let items: [Self::Item; STREAMS] = core::array::from_fn(|_| {
-                // SAFETY: The TrustedLowerBound contract lets us assume than
-                //         the lower bound returned by size_hint is correct, and
-                //         the above loop will not iterate for more than this
-                //         amount of iterations, so this is trusted to be safe.
-                unsafe { self.next().unwrap_unchecked() }
-            });
+            let inputs =
+                // SAFETY: - The TrustedLowerBound contract lets us assume that
+                //           the lower bound returned by size_hint is correct.
+                //         - The above loop will not perform more iterations
+                //           than the ratio of the lower bound by STREAMS,
+                //           rounded down.
+                //         - from_items_unchecked is trusted to consume exactly
+                //           STREAMS items for a buffer of STREAMS elements.
+                //         - Overall, we thus consume no more than streams_len *
+                //           STREAMS elements, which is lesser than or equal to
+                //           the lower bound as it is the lower bound rounded
+                //           down to the previous multiple of STREAMS.
+                unsafe { BufferOf::<Self::Item, STREAMS>::from_items_unchecked(&mut self) };
 
             // Accumulate each item into its designated accumulator
-            let mut accumulator_iter = accumulators.into_iter();
-            let mut items_iter = items.into_iter();
-            accumulators = core::array::from_fn(|_| {
-                let previous_accumulator = accumulator_iter.next().unwrap();
-                let item = items_iter.next().unwrap();
-                accumulate(previous_accumulator, item)
-            });
+            for (mut acc, input) in accumulators
+                .elements_mut_trusted()
+                .zip(inputs.elements_trusted())
+            {
+                acc.write(accumulate(acc.read(), input));
+            }
         }
 
         // Merge the accumulators
-        let mut accumulators = accumulators.map(|acc| Some(acc));
         let mut stride = if STREAMS.is_power_of_two() {
             STREAMS
         } else {
@@ -480,16 +327,19 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
         while stride > 1 {
             stride /= 2;
             for i in 0..stride.min(STREAMS - stride) {
-                let left = accumulators[i].take().unwrap();
-                let right = accumulators[i + stride].take().unwrap();
-                accumulators[i] = Some(merge(left, right));
+                let left = accumulators.element(i);
+                let right = accumulators.element(i + stride);
+                accumulators.element_mut(i).write(merge(left, right));
             }
         }
-        let ilp_result = accumulators[0].take().unwrap();
+        let ilp_result = accumulators.element(0);
 
         // Accumulate remaining irregular elements using standard iterator fold,
         // then merge (doing it like this improves floating-point accuracy)
-        merge(ilp_result, self.fold(neutral(), accumulate))
+        merge(
+            ilp_result,
+            self.fold(neutral, |acc, item| accumulate(acc, item.to_owned())),
+        )
     }
 
     /// Like [`Iterator::reduce()`], but with multiple ILP streams
@@ -508,11 +358,14 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
     fn reduce_ilp<const STREAMS: usize>(
         self,
         reduce: impl FnMut(Self::Item, Self::Item) -> Self::Item,
-    ) -> Option<Self::Item> {
+    ) -> Option<Self::Item>
+    where
+        Self::Item: Accumulator,
+    {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
         let reduce = RefCell::new(reduce);
         self.fold_ilp::<STREAMS, _>(
-            || None,
+            None,
             |acc_opt, item| {
                 Some(if let Some(acc) = acc_opt {
                     reduce.borrow_mut()(acc, item)
@@ -540,10 +393,15 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
     ///
     /// - If `STREAMS` is set to 0. Need at least one instruction stream to
     ///   make progress.
-    #[inline(always)]
-    fn sum_ilp<const STREAMS: usize, S: Add<Self::Item, Output = S> + Add<S> + Zero>(self) -> S {
+    #[inline]
+    fn sum_ilp<
+        const STREAMS: usize,
+        S: Accumulator + Add<Owned<Self::Item>, Output = S> + Add<S> + Zero,
+    >(
+        self,
+    ) -> S {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.fold_ilp::<STREAMS, _>(|| S::zero(), |acc, it| acc + it, |acc1, acc2| acc1 + acc2)
+        self.fold_ilp::<STREAMS, _>(S::zero(), |acc, it| acc + it, |acc1, acc2| acc1 + acc2)
     }
 
     /// Like [`Iterator::product()`], but with multiple ILP streams, and uses
@@ -557,13 +415,18 @@ pub trait IteratorILP: Iterator + Sized + TrustedLowerBound {
     /// - If `STREAMS` is set to 0. Need at least one instruction stream to
     ///   make progress.
     #[inline]
-    fn product_ilp<const STREAMS: usize, P: Mul<Self::Item, Output = P> + Mul<P> + One>(self) -> P {
+    fn product_ilp<
+        const STREAMS: usize,
+        P: Accumulator + Mul<Owned<Self::Item>, Output = P> + Mul<P> + One,
+    >(
+        self,
+    ) -> P {
         assert_ne!(STREAMS, 0, "Need at least one stream to make progress");
-        self.fold_ilp::<STREAMS, _>(|| P::one(), |acc, it| acc * it, |acc1, acc2| acc1 * acc2)
+        self.fold_ilp::<STREAMS, _>(P::one(), |acc, it| acc * it, |acc1, acc2| acc1 * acc2)
     }
 }
 
-impl<I: Iterator + Sized + TrustedLowerBound> IteratorILP for I {}
+impl<I: Iterator + Sized + TrustedLowerBound> IteratorILP for I where I::Item: Item {}
 
 /// An iterator that reports an accurate lower bound using [`size_hint()`]
 ///
@@ -1009,83 +872,11 @@ mod tests {
         }
 
         #[test]
-        fn any(dataset: Vec<u8>, needle: u8) {
-            let predicate = |&item| item == needle;
-            let expected = dataset.iter().any(predicate);
-            prop_assert_eq!(dataset.iter().any_ilp::<1>(predicate), expected);
-            prop_assert_eq!(dataset.iter().any_ilp::<2>(predicate), expected);
-            prop_assert_eq!(dataset.iter().any_ilp::<3>(predicate), expected);
-            prop_assert_eq!(dataset.iter().any_ilp::<4>(predicate), expected);
-            prop_assert_eq!(dataset.iter().any_ilp::<5>(predicate), expected);
-            prop_assert_eq!(dataset.iter().any_ilp::<6>(predicate), expected);
-        }
-
-        #[test]
-        fn all(dataset: Vec<u8>, needle: u8) {
-            let predicate = |&item| item == needle;
-            let expected = dataset.iter().all(predicate);
-            prop_assert_eq!(dataset.iter().all_ilp::<1>(predicate), expected);
-            prop_assert_eq!(dataset.iter().all_ilp::<2>(predicate), expected);
-            prop_assert_eq!(dataset.iter().all_ilp::<3>(predicate), expected);
-            prop_assert_eq!(dataset.iter().all_ilp::<4>(predicate), expected);
-            prop_assert_eq!(dataset.iter().all_ilp::<5>(predicate), expected);
-            prop_assert_eq!(dataset.iter().all_ilp::<6>(predicate), expected);
-        }
-
-        #[test]
-        fn find(dataset: Vec<u8>, needle: u8) {
-            let predicate = |item: &&u8| **item == needle;
-            let expected = dataset.iter().find(predicate);
-            prop_assert_eq!(dataset.iter().find_ilp::<1>(predicate), expected);
-            prop_assert_eq!(dataset.iter().find_ilp::<2>(predicate), expected);
-            prop_assert_eq!(dataset.iter().find_ilp::<3>(predicate), expected);
-            prop_assert_eq!(dataset.iter().find_ilp::<4>(predicate), expected);
-            prop_assert_eq!(dataset.iter().find_ilp::<5>(predicate), expected);
-            prop_assert_eq!(dataset.iter().find_ilp::<6>(predicate), expected);
-        }
-
-        #[test]
-        fn find_map(dataset: Vec<u8>, needle: u8) {
-            let find_map = |item: &u8| (*item == needle).then_some(42);
-            let expected = dataset.iter().find_map(find_map);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<1, _>(find_map), expected);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<2, _>(find_map), expected);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<3, _>(find_map), expected);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<4, _>(find_map), expected);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<5, _>(find_map), expected);
-            prop_assert_eq!(dataset.iter().find_map_ilp::<6, _>(find_map), expected);
-        }
-
-        #[test]
-        fn position(dataset: Vec<u8>, needle: u8) {
-            let predicate = |item: &u8| *item == needle;
-            let expected = dataset.iter().position(predicate);
-            prop_assert_eq!(dataset.iter().position_ilp::<1>(predicate), expected);
-            prop_assert_eq!(dataset.iter().position_ilp::<2>(predicate), expected);
-            prop_assert_eq!(dataset.iter().position_ilp::<3>(predicate), expected);
-            prop_assert_eq!(dataset.iter().position_ilp::<4>(predicate), expected);
-            prop_assert_eq!(dataset.iter().position_ilp::<5>(predicate), expected);
-            prop_assert_eq!(dataset.iter().position_ilp::<6>(predicate), expected);
-        }
-
-        #[test]
-        fn rposition(dataset: Vec<u8>, needle: u8) {
-            let predicate = |item: &u8| *item == needle;
-            let expected = dataset.iter().rposition(predicate);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<1>(predicate), expected);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<2>(predicate), expected);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<3>(predicate), expected);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<4>(predicate), expected);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<5>(predicate), expected);
-            prop_assert_eq!(dataset.iter().rposition_ilp::<6>(predicate), expected);
-        }
-
-        #[test]
         fn fold(dataset: Vec<u8>) {
-            let zero = || 0;
-            let accumulate = |a, &b| a + b as u64;
+            let zero = 0;
+            let accumulate = |a, b| a + b as u64;
             let merge = |a, b| a + b;
-            let expected = dataset.iter().fold(zero(), accumulate);
+            let expected = dataset.iter().copied().fold(zero, accumulate);
             prop_assert_eq!(
                 dataset.iter().fold_ilp::<1, _>(zero, accumulate, merge),
                 expected

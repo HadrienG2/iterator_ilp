@@ -1,39 +1,38 @@
 //! This module controls how primitive types are buffered in memory, both on the
 //! input and the accumulator side.
 
-use core::mem::MaybeUninit;
-
 /// Individual buffer storage element
-trait Element: Copy + 'static {
+pub trait Element: Item + 'static {
     /// Like Default, but implemented for arrays of arbitrary length
     fn default() -> Self;
 }
 
 /// Conversion from an input iterator item to a buffer storage element
-trait FromItem<Item: Copy>: Element {
+pub trait FromItem<I: Item>: Element {
     /// Build a storage element from an input iterator item
-    fn from_item(item: Item) -> Self;
+    fn from_item(item: I) -> Self;
 }
 //
-impl<E: Element> FromItem<E> for E {
-    #[inline]
+// FIXME: At the time of writing, cannot write this identity using a blanket
+//        impl as the compiler believes that it conflicts with the one below.
+/* impl<E: Element> FromItem<E> for E {
     fn from_item(item: E) -> Self {
         item
     }
-}
+}*/
 //
 // References are buffered as owned values, otherwise failure from the compiler
 // to dereference them will result in poor "gather" SIMD codegen.
-impl<E: Element> FromItem<&E> for E {
+impl<I: Item, E: Element + FromItem<I>> FromItem<&I> for E {
     #[inline]
-    fn from_item(item: &E) -> Self {
-        *item
+    fn from_item(item: &I) -> Self {
+        <E as FromItem<I>>::from_item(*item)
     }
 }
 
 /// Mutable accessor to a buffer storage elements, which may be physically split
 /// across multiple storage locations
-trait ElementMut {
+pub trait ElementMut {
     /// Kind of Element that can be read or written via this accessor
     type Target: Element;
 
@@ -49,13 +48,14 @@ trait ElementMut {
 ///
 /// # Safety
 ///
-/// _trusted() methods must be guaranteed to yield exactly STREAMS items
+/// _unchecked() methods must consume exactly STREAMS items and _trusted()
+/// methods must yield exactly STREAMS items.
 //
 // FIXME: STREAMS should be an associated const, not a const parameter, but at
 //        the time of writing the Rust trait system cannot express that multiple
 //        types have their associated const set to the same value, and we need
 //        that for the tuple implementation.
-unsafe trait Buffer<const STREAMS: usize>: Copy {
+pub unsafe trait Buffer<const STREAMS: usize>: Copy {
     /// Individual buffer storage element
     type Element: Element;
 
@@ -64,12 +64,22 @@ unsafe trait Buffer<const STREAMS: usize>: Copy {
     where
         Self: 'a;
 
+    /// Re-export STREAMS constant
+    const STREAMS: usize = STREAMS;
+
     /// Like Default, but implemented for arrays of arbitrary length
     #[inline]
     fn default() -> Self {
+        Self::from_repeated_element(Element::default())
+    }
+
+    /// Build a buffer from STREAMS copies of a certain item that is convertible
+    /// to its storage element type
+    #[inline]
+    fn from_repeated_element(element: Self::Element) -> Self {
         // SAFETY: core::iter::repeat() yields an infinite number of items and
         //         therefore is trivially guaranteed to yield STREAMS items.
-        unsafe { Self::from_elements_unchecked(core::iter::repeat(Element::default())) }
+        unsafe { Self::from_elements_unchecked(core::iter::repeat(element)) }
     }
 
     /// Build a buffer from an iterator of items that are convertible to its
@@ -81,7 +91,7 @@ unsafe trait Buffer<const STREAMS: usize>: Copy {
     #[inline]
     unsafe fn from_items_unchecked<It: Iterator>(iter: It) -> Self
     where
-        It::Item: Copy,
+        It::Item: Item,
         Self::Element: FromItem<It::Item>,
     {
         // SAFETY: Per safety contract
@@ -108,6 +118,18 @@ unsafe trait Buffer<const STREAMS: usize>: Copy {
         result
     }
 
+    /// Read the n-th element of a buffer
+    #[inline]
+    fn element(self, index: usize) -> Self::Element {
+        self.elements_trusted().nth(index).unwrap()
+    }
+
+    /// Mutably borrow the n-th element of a buffer
+    #[inline]
+    fn element_mut(&mut self, index: usize) -> Self::ElementMut<'_> {
+        self.elements_mut_trusted().nth(index).unwrap()
+    }
+
     /// "Consume" the buffer (since it's Copy, it can actually still be used),
     /// yielding STREAMS inner elements in the process
     fn elements_trusted(self) -> impl Iterator<Item = Self::Element>;
@@ -117,18 +139,35 @@ unsafe trait Buffer<const STREAMS: usize>: Copy {
 }
 
 /// Buffering strategy for a particular input item type
-trait Buffered: Copy {
-    type Buffer<const STREAMS: usize>: Buffer<STREAMS>;
-    /* TODO: Once the Rust type system supports it, add...
+pub trait Item: Copy {
+    /// Owned version of Self used during processing
+    type Owned: Element + FromItem<Self>;
 
-    where
-    for<const STREAMS: usize> Self::Buffer<STREAMS>::Element: FromItem<Self>;*/
+    /// Convert the current iterator item to an owned version of itself
+    fn to_owned(self) -> Self::Owned {
+        Self::Owned::from_item(self)
+    }
+
+    /// Buffer of STREAMS owned instances of Self
+    type Buffer<const STREAMS: usize>: Buffer<STREAMS, Element = Self::Owned>;
 }
 //
 // References are buffered as owned values
-impl<T: Buffered> Buffered for &T {
-    type Buffer<const STREAMS: usize> = T::Buffer<STREAMS>;
+impl<I: Item> Item for &I {
+    type Owned = I::Owned;
+    type Buffer<const STREAMS: usize> = I::Buffer<STREAMS>;
 }
+
+/// Owned version of a particular item type
+pub type Owned<I> = <I as Item>::Owned;
+
+/// Accumulatos must be owned values
+pub trait Accumulator: Item<Owned = Self> {}
+//
+impl<I: Item<Owned = I>> Accumulator for I {}
+
+/// Buffer for a particular item type and number of ILP streams
+pub type BufferOf<I, const STREAMS: usize> = <I as Item>::Buffer<STREAMS>;
 
 // === Types with native machine support are buffered into contiguous arrays ===
 //
@@ -154,6 +193,12 @@ macro_rules! impl_buffer_for_primitives {
         impl Element for $primitive {
             fn default() -> $primitive {
                 Default::default()
+            }
+        }
+
+        impl FromItem<$primitive> for $primitive {
+            fn from_item(item: Self) -> Self {
+                item
             }
         }
 
@@ -186,13 +231,14 @@ macro_rules! impl_buffer_for_primitives {
             }
         }
 
-        impl Buffered for $primitive {
+        impl Item for $primitive {
+            type Owned = $primitive;
             type Buffer<const STREAMS: usize> = [$primitive; STREAMS];
         }
     )*};
 }
 impl_buffer_for_primitives!(
-    i8, u8, i16, u16, i32, u32, i64, u64, i128, u128, isize, usize, f32, f64
+    bool, i8, u8, i16, u16, i32, u32, i64, u64, i128, u128, isize, usize, f32, f64
 );
 // TODO: Also do it for supported SIMD types: fearless_simd, std::simd, pulp,
 //       safe_arch... each gated behind its own feature gate.
@@ -206,6 +252,12 @@ impl_buffer_for_primitives!(
 impl<E: Element, const N: usize> Element for [E; N] {
     fn default() -> Self {
         [E::default(); N]
+    }
+}
+
+impl<I: Item, E: Element + FromItem<I>, const N: usize> FromItem<[I; N]> for [E; N] {
+    fn from_item(item: [I; N]) -> [E; N] {
+        item.map(FromItem::from_item)
     }
 }
 
@@ -247,8 +299,9 @@ unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>, const N: usize> Buffer<STR
     }
 }
 
-impl<T: Buffered, const N: usize> Buffered for [T; N] {
-    type Buffer<const STREAMS: usize> = [T::Buffer<STREAMS>; N];
+impl<I: Item, const N: usize> Item for [I; N] {
+    type Owned = [I::Owned; N];
+    type Buffer<const STREAMS: usize> = [I::Buffer<STREAMS>; N];
 }
 
 // === Tuples of supported types are bufferred into a tuple of buffers ===
@@ -259,11 +312,18 @@ impl<T: Buffered, const N: usize> Buffered for [T; N] {
 // Tuples work in an SoA layout, just like arrays
 macro_rules! impl_buffer_for_tuples {
     ($(
-        ($($t:ident => $b:ident),*),
+        ($($t:ident.$u:ident),*),
     )*) => {$(
         impl<$($t: Element),*> Element for ($($t,)*) {
             fn default() -> Self {
                 ($($t::default(),)*)
+            }
+        }
+
+        impl<$($t: Item, $u: FromItem<$t>),*> FromItem<($($t,)*)> for ($($u,)*) {
+            #[allow(non_snake_case)]
+            fn from_item(($($t,)*): ($($t,)*)) -> ($($u,)*) {
+                ($(FromItem::from_item($t),)*)
             }
         }
 
@@ -279,10 +339,10 @@ macro_rules! impl_buffer_for_tuples {
 
             #[allow(non_snake_case)]
             #[inline]
-            fn write(&mut self, ($($b,)*): Self::Target) {
+            fn write(&mut self, ($($u,)*): Self::Target) {
                 let ($($t,)*) = self;
                 $(
-                    $t.write($b);
+                    $t.write($u);
                 )*
             }
         }
@@ -290,10 +350,10 @@ macro_rules! impl_buffer_for_tuples {
         // SAFETY: Both _trusted() methods start from an explicit range of
         //         length STREAMS, which is passed to map() which doesn't change
         //         its length.
-        unsafe impl<const STREAMS: usize, $($b: Buffer<STREAMS>),*> Buffer<STREAMS> for ($($b,)*) {
-            type Element = ($($b::Element,)*);
+        unsafe impl<const STREAMS: usize, $($u: Buffer<STREAMS>),*> Buffer<STREAMS> for ($($u,)*) {
+            type Element = ($($u::Element,)*);
 
-            type ElementMut<'a> = ($($b::ElementMut<'a>,)*) where Self: 'a;
+            type ElementMut<'a> = ($($u::ElementMut<'a>,)*) where Self: 'a;
 
             #[allow(non_snake_case)]
             #[inline]
@@ -316,20 +376,21 @@ macro_rules! impl_buffer_for_tuples {
             }
         }
 
-        impl<$($t: Buffered),*> Buffered for ($($t,)*) {
+        impl<$($t: Item),*> Item for ($($t,)*) {
+            type Owned = ($($t::Owned,)*);
             type Buffer<const STREAMS: usize> = ($($t::Buffer<STREAMS>,)*);
         }
     )*};
 }
 impl_buffer_for_tuples!(
-    (T1 => B1),
-    (T1 => B1, T2 => B2),
-    (T1 => B1, T2 => B2, T3 => B3),
-    (T1 => B1, T2 => B2, T3 => B3, T4 => B4),
-    (T1 => B1, T2 => B2, T3 => B3, T4 => B4, T5 => B5),
-    (T1 => B1, T2 => B2, T3 => B3, T4 => B4, T5 => B5, T6 => B6),
-    (T1 => B1, T2 => B2, T3 => B3, T4 => B4, T5 => B5, T6 => B6, T7 => B7),
-    (T1 => B1, T2 => B2, T3 => B3, T4 => B4, T5 => B5, T6 => B6, T7 => B7, T8 => B8),
+    (T1.U1),
+    (T1.U1, T2.U2),
+    (T1.U1, T2.U2, T3.U3),
+    (T1.U1, T2.U2, T3.U3, T4.U4),
+    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5),
+    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6),
+    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7),
+    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8),
 );
 
 // === Options are buffered as arrays of discriminants and values ===
@@ -340,25 +401,27 @@ impl<E: Element> Element for Option<E> {
     }
 }
 
-struct OptionMut<'a, E: Element> {
-    // SAFETY: If this is set, then value must be initialized
-    present: &'a mut bool,
-    value: &'a mut MaybeUninit<E>,
+impl<I: Item, E: FromItem<I>> FromItem<Option<I>> for Option<E> {
+    fn from_item(item: Option<I>) -> Option<E> {
+        item.map(FromItem::from_item)
+    }
 }
 
-impl<'a, E: Element> ElementMut for OptionMut<'a, E> {
-    type Target = Option<E>;
+pub struct OptionMut<'a, EM: ElementMut> {
+    present: &'a mut bool,
+    value: EM,
+}
+
+impl<'a, EM: ElementMut> ElementMut for OptionMut<'a, EM> {
+    type Target = Option<EM::Target>;
 
     fn read(&self) -> Self::Target {
-        // SAFETY: Per type invariant
-        self.present.then(|| unsafe { self.value.assume_init() })
+        self.present.then(|| self.value.read())
     }
 
     fn write(&mut self, value: Self::Target) {
         if let Some(value) = value {
             *self.present = true;
-            // Can do this because elements are Copy which implies that they
-            // don't need any special Drop procedure.
             self.value.write(value);
         } else {
             *self.present = false;
@@ -367,54 +430,57 @@ impl<'a, E: Element> ElementMut for OptionMut<'a, E> {
 }
 
 #[derive(Copy, Clone)]
-struct OptionBuffer<E: Element, const STREAMS: usize> {
-    // SAFETY: For each ILP lane, if present[lane] is set then value[lane] must
-    //         be initialized.
+pub struct OptionBuffer<const STREAMS: usize, B: Buffer<STREAMS>> {
     presence: [bool; STREAMS],
-    values: [MaybeUninit<E>; STREAMS],
+    values: B,
 }
 
-// SAFETY: Both trusted methods start from a zip of iterators over arrays of
-//         length STREAMS, which have length STREAMS, and
-unsafe impl<E: Element, const STREAMS: usize> Buffer<STREAMS> for OptionBuffer<E, STREAMS> {
-    type Element = Option<E>;
+// SAFETY: Both trusted methods start from a zip of iterators over arrays and
+//         buffers of length STREAMS, are trusted to have length STREAMS, and
+//         only apply homogeneous zips and maps which don't change the length.
+unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>> Buffer<STREAMS> for OptionBuffer<STREAMS, B> {
+    type Element = Option<B::Element>;
 
     type ElementMut<'a>
-        = OptionMut<'a, E>
+        = OptionMut<'a, B::ElementMut<'a>>
     where
         Self: 'a;
 
     #[inline]
     fn elements_trusted(self) -> impl Iterator<Item = Self::Element> {
-        (self.presence.into_iter().zip(self.values)).map(|(present, value)| {
-            // SAFETY: Per type invariant
-            present.then(|| unsafe { value.assume_init() })
-        })
+        (self
+            .presence
+            .into_iter()
+            .zip(self.values.elements_trusted()))
+        .map(|(present, value)| present.then_some(value))
     }
 
     #[inline]
     fn elements_mut_trusted(&mut self) -> impl Iterator<Item = Self::ElementMut<'_>> {
-        (self.presence.iter_mut().zip(&mut self.values))
-            // SAFETY: Per type invariant
-            .map(|(present, value)| OptionMut { present, value })
+        (self
+            .presence
+            .iter_mut()
+            .zip(self.values.elements_mut_trusted()))
+        .map(|(present, value)| OptionMut { present, value })
     }
 }
 
-impl<E: Element> Buffered for Option<E> {
-    type Buffer<const STREAMS: usize> = OptionBuffer<E, STREAMS>;
+impl<I: Item> Item for Option<I> {
+    type Owned = Option<I::Owned>;
+    type Buffer<const STREAMS: usize> = OptionBuffer<STREAMS, I::Buffer<STREAMS>>;
 }
 
 // ---
 
 // TODO: Add more tests after modularizing
-type X = <((&'static f32, f32), [Option<f32>; 3]) as Buffered>::Buffer<4>;
+type X = <((&'static f32, f32), [Option<&'static f32>; 3]) as Item>::Buffer<4>;
 const fn test(_: X) {}
 const _: () = const {
     test((
         ([0.0; 4], [0.0; 4]),
         [OptionBuffer {
             presence: [false; 4],
-            values: [MaybeUninit::uninit(); 4],
+            values: [0.0; 4],
         }; 3],
     ))
 };
