@@ -142,7 +142,7 @@
 
 mod buffer;
 
-use crate::buffer::{Buffer, BufferOf, ElementMut, Item, Owned, OwnedItem};
+use crate::buffer::{Buffer, BufferOf, ElementMut};
 #[cfg(doc)]
 use core::iter::{Product, Sum};
 use core::{
@@ -151,6 +151,9 @@ use core::{
     ops::{Add, Mul},
 };
 use num_traits::{One, Zero};
+
+// Re-export elements of the buffer module that may be of interest to users
+pub use crate::buffer::{Item, Owned, OwnedItem};
 
 /// Iterator extension that provides instruction-parallel reductions
 ///
