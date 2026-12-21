@@ -140,6 +140,8 @@
 
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
+mod buffer;
+
 #[cfg(doc)]
 use core::iter::{Product, Sum};
 use core::{
