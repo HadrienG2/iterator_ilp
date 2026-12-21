@@ -277,7 +277,9 @@ macro_rules! buffer_primitives {
         }
     )*};
 }
-buffer_primitives!(bool, i8, u8, i16, u16, i32, u32, i64, u64, i128, u128, isize, usize, f32, f64);
+buffer_primitives!(
+    bool, i8, u8, i16, u16, i32, u32, i64, u64, i128, u128, isize, usize, f32, f64
+);
 // TODO: Also do it for supported SIMD types: fearless_simd, std::simd, pulp,
 //       safe_arch... each gated behind its own feature gate.
 
@@ -445,10 +447,18 @@ buffer_tuples!(
     (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6),
     (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7),
     (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8),
-    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9),
-    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10),
-    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10, T11.U11),
-    (T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10, T11.U11, T12.U12),
+    (
+        T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9
+    ),
+    (
+        T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10
+    ),
+    (
+        T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10, T11.U11
+    ),
+    (
+        T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10, T11.U11, T12.U12
+    ),
     (
         T1.U1, T2.U2, T3.U3, T4.U4, T5.U5, T6.U6, T7.U7, T8.U8, T9.U9, T10.U10, T11.U11, T12.U12,
         T13.U13
