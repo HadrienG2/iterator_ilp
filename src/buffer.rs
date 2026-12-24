@@ -5,14 +5,14 @@ use core::mem::MaybeUninit;
 
 /// Individual buffer storage element
 ///
-/// This is an owned value of a type that is either a primitive machine type
-/// (boolean, integer, float, SIMD vector), or a recursive combination of
-/// arrays, tuples, and options of such types.
+/// This is a value of a type that is either a primitive machine type (boolean,
+/// integer, float, SIMD vector), or a recursive combination of arrays, tuples,
+/// and options of such types.
 ///
 /// By restricting itself to such types, IteratorILP can enjoy a much more
 /// performant and ergonomic implementation.
 #[doc(hidden)]
-pub trait Element: Item + 'static {}
+pub trait Element: Item {}
 
 /// Process through which an input iterator item is turned into a storage
 /// element of an IteratorILP buffer.
@@ -314,6 +314,80 @@ impl<E: Element> ElementRead for &mut E {
     }
 }
 
+/// Contents of the [`MaybeUninitBuffer`] impl block for a primitive machine
+/// type, which is based on type `[MaybeUninit<$primitive>; STREAMS]`.
+///
+/// SAFETY: elements_assume_init() and elements_write() are iterators over
+///         arrays of STREAMS elements, so they yield STREAMS things
+macro_rules! maybe_uninit_buffer_for_primitive {
+    ($primitive:ty) => {
+        fn uninit() -> Self {
+            core::array::from_fn(|_| MaybeUninit::uninit())
+        }
+
+        type ElementAssumeInit<'a>
+            = &'a MaybeUninit<$primitive>
+        where
+            Self: 'a;
+
+        fn elements_assume_init(&self) -> impl Iterator<Item = Self::ElementAssumeInit<'_>> {
+            self.iter()
+        }
+
+        type ElementWrite<'a>
+            = &'a mut MaybeUninit<$primitive>
+        where
+            Self: 'a;
+
+        fn elements_write(&mut self) -> impl Iterator<Item = Self::ElementWrite<'_>> {
+            self.iter_mut()
+        }
+
+        unsafe fn assume_init(self) -> [$primitive; STREAMS] {
+            // SAFETY: Per function API contract
+            self.map(|elem| unsafe { elem.assume_init() })
+        }
+    };
+}
+
+/// Contents of the [`Buffer`] impl block for a primitive machine type, which is
+/// based on type `[$primitive; STREAMS]`.
+///
+/// SAFETY: elements() and elements_mut() methods forward to array methods which
+///         trivially follow the expected property.
+macro_rules! buffer_for_primitive {
+    ($primitive:ty) => {
+        type Element = $primitive;
+
+        type ElementMut<'a>
+            = &'a mut $primitive
+        where
+            Self: 'a;
+
+        type MaybeUninit = [MaybeUninit<$primitive>; STREAMS];
+
+        #[inline]
+        unsafe fn from_elements_unchecked(mut iter: impl Iterator<Item = $primitive>) -> Self {
+            // SAFETY: core::array::from_fn will pull STREAMS elements, and
+            //         per function precondition iter is guaranteed to yield
+            //         at least STREAMS elements.
+            core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() })
+        }
+
+        #[inline]
+        fn elements(&self) -> impl Iterator<Item = $primitive> {
+            self.iter().copied()
+        }
+
+        #[inline]
+        fn elements_mut(&mut self) -> impl Iterator<Item = Self::ElementMut<'_>> {
+            self.iter_mut()
+        }
+    };
+}
+
+/// Implement all required traits for buffering a primitive machine type without
+/// any generics.
 macro_rules! buffer_primitives {
     ($($primitive:ty),*) => {$(
         impl Element for $primitive {}
@@ -325,62 +399,16 @@ macro_rules! buffer_primitives {
             }
         }
 
-        // SAFETY: elements_assume_init() and elements_write() are iterators
-        //         over arrays of STREAMS elements, so they yield STREAMS things
+        // SAFETY: See maybe_uninit_buffer_for_primitive docs
         unsafe impl<const STREAMS: usize> MaybeUninitBuffer<STREAMS, [$primitive; STREAMS]>
             for [MaybeUninit<$primitive>; STREAMS]
         {
-            fn uninit() -> Self {
-                core::array::from_fn(|_| MaybeUninit::uninit())
-            }
-
-            type ElementAssumeInit<'a> = &'a MaybeUninit<$primitive> where Self: 'a;
-
-            fn elements_assume_init(&self) -> impl Iterator<Item = Self::ElementAssumeInit<'_>> {
-                self.iter()
-            }
-
-            type ElementWrite<'a> = &'a mut MaybeUninit<$primitive> where Self: 'a;
-
-            fn elements_write(&mut self) -> impl Iterator<Item = Self::ElementWrite<'_>> {
-                self.iter_mut()
-            }
-
-            unsafe fn assume_init(self) -> [$primitive; STREAMS] {
-                // SAFETY: Per function API contract
-                self.map(|elem| unsafe { elem.assume_init() })
-            }
+            maybe_uninit_buffer_for_primitive!($primitive);
         }
 
-        // SAFETY: elements() and elements_mut() methods forward to array
-        //         methods which trivially follow the expected property.
+        // SAFETY: See buffer_for_primitive docs
         unsafe impl<const STREAMS: usize> Buffer<STREAMS> for [$primitive; STREAMS] {
-            type Element = $primitive;
-
-            type ElementMut<'a>
-                = &'a mut $primitive
-            where
-                Self: 'a;
-
-            type MaybeUninit = [MaybeUninit<$primitive>; STREAMS];
-
-            #[inline]
-            unsafe fn from_elements_unchecked(mut iter: impl Iterator<Item = $primitive>) -> Self {
-                // SAFETY: core::array::from_fn will pull STREAMS elements, and
-                //         per function precondition iter is guaranteed to yield
-                //         at least STREAMS elements.
-                core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() })
-            }
-
-            #[inline]
-            fn elements(&self) -> impl Iterator<Item = $primitive> {
-                self.iter().copied()
-            }
-
-            #[inline]
-            fn elements_mut(&mut self) -> impl Iterator<Item = Self::ElementMut<'_>> {
-                self.iter_mut()
-            }
+            buffer_for_primitive!($primitive);
         }
 
         impl Item for $primitive {
@@ -434,63 +462,17 @@ mod fearless_simd {
                 }
             }
 
-            // SAFETY: elements_assume_init() and elements_write() are iterators
-            //         over arrays of STREAMS elements, yielding STREAMS things
+            // SAFETY: See maybe_uninit_buffer_for_primitive docs
             unsafe impl<S: Simd, const STREAMS: usize> MaybeUninitBuffer<STREAMS, [$generic<S>; STREAMS]>
                 for [MaybeUninit<$generic<S>>; STREAMS]
             {
-                fn uninit() -> Self {
-                    core::array::from_fn(|_| MaybeUninit::uninit())
-                }
-
-                type ElementAssumeInit<'a> = &'a MaybeUninit<$generic<S>> where Self: 'a;
-
-                fn elements_assume_init(&self) -> impl Iterator<Item = Self::ElementAssumeInit<'_>> {
-                    self.iter()
-                }
-
-                type ElementWrite<'a> = &'a mut MaybeUninit<$generic<S>> where Self: 'a;
-
-                fn elements_write(&mut self) -> impl Iterator<Item = Self::ElementWrite<'_>> {
-                    self.iter_mut()
-                }
-
-                unsafe fn assume_init(self) -> [$generic<S>; STREAMS] {
-                    // SAFETY: Per function API contract
-                    self.map(|elem| unsafe { elem.assume_init() })
-                }
+                maybe_uninit_buffer_for_primitive!($generic<S>);
             }
 
-            // SAFETY: elements() and elements_mut() methods forward to array
-            //         methods which trivially follow the expected property.
+            // SAFETY: See buffer_for_primitive docs
             unsafe impl<const STREAMS: usize, S: Simd> Buffer<STREAMS> for [$generic<S>; STREAMS]
             {
-                type Element = $generic<S>;
-
-                type ElementMut<'a>
-                    = &'a mut Self::Element
-                where
-                    Self: 'a;
-
-                type MaybeUninit = [MaybeUninit<$generic<S>>; STREAMS];
-
-                #[inline]
-                unsafe fn from_elements_unchecked(mut iter: impl Iterator<Item = Self::Element>) -> Self {
-                    // SAFETY: core::array::from_fn will pull STREAMS elements, and
-                    //         per function precondition iter is guaranteed to yield
-                    //         at least STREAMS elements.
-                    core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() })
-                }
-
-                #[inline]
-                fn elements(&self) -> impl Iterator<Item = Self::Element> {
-                    self.iter().copied()
-                }
-
-                #[inline]
-                fn elements_mut(&mut self) -> impl Iterator<Item = Self::ElementMut<'_>> {
-                    self.iter_mut()
-                }
+                buffer_for_primitive!($generic<S>);
             }
 
             impl<S: Simd> Item for $generic<S> {
@@ -507,7 +489,45 @@ mod fearless_simd {
     );
 }
 
-// TODO: Add remaining SIMD types: pulp, macerator, std::simd
+#[cfg(feature = "nightly")]
+mod nightly {
+    use super::*;
+    use core::simd::{Mask, MaskElement, Simd, SimdElement};
+
+    macro_rules! buffer_core_simd {
+        ($($generic:ident: $bound:ident),*) => {$(
+            impl<T: $bound, const N: usize> Element for $generic<T, N> {}
+
+            impl<T: $bound, const N: usize> FromItem<$generic<T, N>> for $generic<T, N> {
+                #[inline]
+                fn from_item(item: Self) -> Self {
+                    item
+                }
+            }
+
+            // SAFETY: See maybe_uninit_buffer_for_primitive docs
+            unsafe impl<const STREAMS: usize, T: $bound, const N: usize> MaybeUninitBuffer<STREAMS, [$generic<T, N>; STREAMS]>
+                for [MaybeUninit<$generic<T, N>>; STREAMS]
+            {
+                maybe_uninit_buffer_for_primitive!($generic<T, N>);
+            }
+
+            // SAFETY: See buffer_for_primitive docs
+            unsafe impl<const STREAMS: usize, T: $bound, const N: usize> Buffer<STREAMS> for [$generic<T, N>; STREAMS]
+            {
+                buffer_for_primitive!($generic<T, N>);
+            }
+
+            impl<T: $bound, const N: usize> Item for $generic<T, N> {
+                type Owned = Self;
+                type Buffer<const STREAMS: usize> = [Self; STREAMS];
+            }
+        )*};
+    }
+    buffer_core_simd!(Simd: SimdElement, Mask: MaskElement);
+}
+
+// TODO: Add remaining SIMD types: pulp, macerator
 
 // === Arrays of supported types are bufferred into an array of buffers ===
 //

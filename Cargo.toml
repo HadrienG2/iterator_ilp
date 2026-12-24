@@ -24,12 +24,18 @@ exclude = [".cargo"]  # These rustflags are for benchmarking not production
 
 [features]
 default = ["std"]
-nightly = []  # TODO
+fearless_simd = ["dep:fearless_simd"]
+macerator = ["dep:macerator"]
+nightly = []
+pulp = ["dep:pulp"]
+safe_arch = ["dep:safe_arch"]
 std = []
+wide = ["dep:wide"]
 
 [dependencies]
 num-traits = "0.2"
 fearless_simd = { version = "1.4", optional = true }
+macerator = { version = "0.3.4", optional = true }  # TODO
 pulp = { version = "0.22", optional = true }  # TODO
 safe_arch = { version = "1.2", optional = true }
 wide = { version = "1.8", optional = true }
