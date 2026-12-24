@@ -24,10 +24,15 @@ exclude = [".cargo"]  # These rustflags are for benchmarking not production
 
 [features]
 default = ["std"]
+nightly = []  # TODO
 std = []
 
 [dependencies]
 num-traits = "0.2"
+fearless_simd = { version = "1.4", optional = true }
+pulp = { version = "0.22", optional = true }  # TODO
+safe_arch = { version = "1.2", optional = true }
+wide = { version = "1.8", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false }

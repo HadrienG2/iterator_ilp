@@ -139,10 +139,11 @@
 //! via `#[cfg()]` attributes and/or runtime detection if needed).
 
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
+#![cfg_attr(feature = "nightly", feature(portable_simd))]
 
 mod buffer;
 
-use crate::buffer::{Buffer, BufferOf, ElementMut};
+use crate::buffer::{Buffer, BufferOf, ElementRead, ElementWrite};
 #[cfg(doc)]
 use core::iter::{Product, Sum};
 use core::{
@@ -317,10 +318,7 @@ where
                 unsafe { BufferOf::<Self::Item, STREAMS>::from_items_unchecked(&mut self) };
 
             // Accumulate each item into its designated accumulator
-            for (mut acc, input) in accumulators
-                .elements_mut_trusted()
-                .zip(inputs.elements_trusted())
-            {
+            for (mut acc, input) in accumulators.elements_mut().zip(inputs.elements()) {
                 acc.write(accumulate(acc.read(), input));
             }
         }
