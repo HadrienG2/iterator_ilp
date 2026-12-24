@@ -12,7 +12,9 @@ use core::mem::MaybeUninit;
 /// By restricting itself to such types, IteratorILP can enjoy a much more
 /// performant and ergonomic implementation.
 #[doc(hidden)]
-pub trait Element: Item + 'static {}
+pub trait Element: Item {}
+//
+impl<I: Item> Element for I {}
 
 /// Process through which an input iterator item is turned into a storage
 /// element of an IteratorILP buffer.
@@ -25,7 +27,8 @@ pub trait FromItem<I: Item>: Element {
     /// Build a storage element from an input iterator item
     fn from_item(item: I) -> Self;
 }
-//
+// HACK: Disabling this to allow references to be buffered
+/*//
 // References are buffered as owned values, as otherwise failure from the
 // compiler to dereference them would result in poor "gather" SIMD codegen.
 impl<I: Item, E: Element + FromItem<I>> FromItem<&I> for E {
@@ -33,7 +36,7 @@ impl<I: Item, E: Element + FromItem<I>> FromItem<&I> for E {
     fn from_item(item: &I) -> Self {
         <E as FromItem<I>>::from_item(*item)
     }
-}
+}*/
 
 /// Read-only access to a possibly-uninitialized logical buffer storage element,
 /// which be split across multiple physical locations in memory.
@@ -113,6 +116,14 @@ pub unsafe trait MaybeUninitBuffer<const STREAMS: usize, B: Buffer<STREAMS>>: Co
     /// elements_write() and writing to each of them at least once.
     unsafe fn assume_init(self) -> B;
 }
+
+type MaybeUninitOf<const STREAMS: usize, B> = <B as Buffer<STREAMS>>::MaybeUninit;
+
+type ElementAssumeInitOf<'a, const STREAMS: usize, B> =
+    <MaybeUninitOf<STREAMS, B> as MaybeUninitBuffer<STREAMS, B>>::ElementAssumeInit<'a>;
+
+type ElementWriteOf<'a, const STREAMS: usize, B> =
+    <MaybeUninitOf<STREAMS, B> as MaybeUninitBuffer<STREAMS, B>>::ElementWrite<'a>;
 
 /// Collection of STREAMS storage elements that can be collected from an
 /// iterator, then later accessed by value or mutable reference.
@@ -234,12 +245,13 @@ pub trait Item: Copy {
     #[doc(hidden)]
     type Buffer<const STREAMS: usize>: Buffer<STREAMS, Element = Self::Owned>;
 }
-//
+/*//
+// HACK: Disabling this to allow references to be buffered
 // References are buffered as owned values
 impl<I: Item> Item for &I {
     type Owned = I::Owned;
     type Buffer<const STREAMS: usize> = I::Buffer<STREAMS>;
-}
+}*/
 
 /// Owned version of a supported iterator item type, with all shared references
 /// replaced by deep copies of the ultimately targeted value.
@@ -258,6 +270,84 @@ impl<I: Item<Owned = I>> OwnedItem for I {}
 
 /// Buffer for a particular item type and number of ILP streams
 pub(crate) type BufferOf<I, const STREAMS: usize> = <I as Item>::Buffer<STREAMS>;
+
+// === HACK: Buffering references directly to work around Zip issues ===
+
+impl<'e, E: Element> FromItem<&'e E> for &'e E {
+    #[inline]
+    fn from_item(item: Self) -> Self {
+        item
+    }
+}
+
+// SAFETY: elements_assume_init() and elements_write() are iterators
+//         over arrays of STREAMS elements, so they yield STREAMS things
+unsafe impl<'e, E: Element, const STREAMS: usize> MaybeUninitBuffer<STREAMS, [&'e E; STREAMS]>
+    for [MaybeUninit<&'e E>; STREAMS]
+{
+    fn uninit() -> Self {
+        core::array::from_fn(|_| MaybeUninit::uninit())
+    }
+
+    type ElementAssumeInit<'a>
+        = &'a MaybeUninit<&'e E>
+    where
+        Self: 'a;
+
+    fn elements_assume_init(&self) -> impl Iterator<Item = Self::ElementAssumeInit<'_>> {
+        self.iter()
+    }
+
+    type ElementWrite<'a>
+        = &'a mut MaybeUninit<&'e E>
+    where
+        Self: 'a;
+
+    fn elements_write(&mut self) -> impl Iterator<Item = Self::ElementWrite<'_>> {
+        self.iter_mut()
+    }
+
+    unsafe fn assume_init(self) -> [&'e E; STREAMS] {
+        // SAFETY: Per function API contract
+        self.map(|elem| unsafe { elem.assume_init() })
+    }
+}
+
+// SAFETY: elements() and elements_mut() methods forward to array
+//         methods which trivially follow the expected property.
+unsafe impl<'e, E: Element, const STREAMS: usize> Buffer<STREAMS> for [&'e E; STREAMS] {
+    type Element = &'e E;
+
+    type ElementMut<'a>
+        = &'a mut &'e E
+    where
+        Self: 'a;
+
+    type MaybeUninit = [MaybeUninit<&'e E>; STREAMS];
+
+    #[inline]
+    unsafe fn from_elements_unchecked(mut iter: impl Iterator<Item = &'e E>) -> Self {
+        // SAFETY: core::array::from_fn will pull STREAMS elements, and
+        //         per function precondition iter is guaranteed to yield
+        //         at least STREAMS elements.
+        core::array::from_fn(|_| unsafe { iter.next().unwrap_unchecked() })
+    }
+
+    #[inline]
+    fn elements(&self) -> impl Iterator<Item = &'e E> {
+        self.iter().copied()
+    }
+
+    #[inline]
+    fn elements_mut(&mut self) -> impl Iterator<Item = Self::ElementMut<'_>> {
+        self.iter_mut()
+    }
+}
+
+impl<'e, E: Element> Item for &'e E {
+    type Owned = &'e E;
+    type Buffer<const STREAMS: usize> = [&'e E; STREAMS];
+}
 
 // === Types with native machine support are buffered into contiguous arrays ===
 //
@@ -316,8 +406,6 @@ impl<E: Element> ElementRead for &mut E {
 
 macro_rules! buffer_primitives {
     ($($primitive:ty),*) => {$(
-        impl Element for $primitive {}
-
         impl FromItem<$primitive> for $primitive {
             #[inline]
             fn from_item(item: Self) -> Self {
@@ -509,12 +597,10 @@ mod fearless_simd {
 
 // TODO: Add remaining SIMD types: pulp, macerator, std::simd
 
-// === Arrays of supported types are bufferred into an array of buffers ===
+/*// === Arrays of supported types are bufferred into an array of buffers ===
 //
 // This SoA layout is embraced for consistency with tuples, athough it is
 // expected to be less often worthwhile than for tuples.
-
-impl<E: Element, const N: usize> Element for [E; N] {}
 
 impl<I: Item, E: Element + FromItem<I>, const N: usize> FromItem<[I; N]> for [E; N] {
     #[inline]
@@ -550,14 +636,6 @@ impl<ER: ElementRead, const N: usize> ElementRead for [ER; N] {
         std::array::from_fn(|_| iter.next().unwrap().read())
     }
 }
-
-type MaybeUninitOf<const STREAMS: usize, B> = <B as Buffer<STREAMS>>::MaybeUninit;
-
-type ElementAssumeInitOf<'a, const STREAMS: usize, B> =
-    <MaybeUninitOf<STREAMS, B> as MaybeUninitBuffer<STREAMS, B>>::ElementAssumeInit<'a>;
-
-type ElementWriteOf<'a, const STREAMS: usize, B> =
-    <MaybeUninitOf<STREAMS, B> as MaybeUninitBuffer<STREAMS, B>>::ElementWrite<'a>;
 
 // SAFETY: - elements_trusted is constructed from a mapped range of STREAMS
 //           elements, and is thus guaranteed to yield STREAMS items.
@@ -623,7 +701,7 @@ unsafe impl<const STREAMS: usize, B: Buffer<STREAMS>, const N: usize> Buffer<STR
 impl<I: Item, const N: usize> Item for [I; N] {
     type Owned = [I::Owned; N];
     type Buffer<const STREAMS: usize> = [I::Buffer<STREAMS>; N];
-}
+}*/
 
 // === Tuples of supported types are bufferred into a tuple of buffers ===
 //
@@ -635,8 +713,6 @@ macro_rules! buffer_tuples {
     ($(
         ($($t:ident.$u:ident),*),
     )*) => {$(
-        impl<$($t: Element),*> Element for ($($t,)*) {}
-
         impl<$($t: Item, $u: FromItem<$t>),*> FromItem<($($t,)*)> for ($($u,)*) {
             #[expect(non_snake_case)]
             #[inline]
@@ -798,8 +874,6 @@ buffer_tuples!(
 
 // === Options are buffered as arrays of discriminants and values ===
 
-impl<E: Element> Element for Option<E> {}
-
 impl<I: Item, E: FromItem<I>> FromItem<Option<I>> for Option<E> {
     #[inline]
     fn from_item(item: Option<I>) -> Option<E> {
@@ -943,7 +1017,7 @@ impl<I: Item> Item for Option<I> {
 // ---
 
 // TODO: Add more tests after modularizing
-type X = <((&'static &'static f32, f32), [Option<&'static f32>; 3]) as Item>::Buffer<4>;
+/*type X = <((&'static &'static f32, f32), [Option<&'static f32>; 3]) as Item>::Buffer<4>;
 const fn test(_: X) {}
 const _: () = const {
     test((
@@ -952,5 +1026,16 @@ const _: () = const {
             presence: [false; 4],
             values: [MaybeUninit::uninit(); 4],
         }; 3],
+    ))
+};*/
+type X = <((&'static &'static f32, f32), Option<&'static f32>) as Item>::Buffer<4>;
+const fn test(_: X) {}
+const _: () = const {
+    test((
+        ([&&0.0; 4], [0.0; 4]),
+        OptionBuffer {
+            presence: [false; 4],
+            values: [MaybeUninit::uninit(); 4],
+        },
     ))
 };
